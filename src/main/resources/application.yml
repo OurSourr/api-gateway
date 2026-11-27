@@ -1,35 +1,63 @@
 server:
-  port: 8080 # El Gateway escucha en el puerto 8080
+  port: 8080
 
 spring:
   application:
     name: ms-apigateway
+
   cloud:
     gateway:
       routes:
-        #  Ruta pública para login y registro (Sin filtro)
+
+        # Identidad
         - id: ms-autenticacion
           uri: http://localhost:8083
           predicates:
             - Path=/api/v1/auth/**
+          filters:
+            - RewritePath=/api/v1/auth/(?<segment>.*), /api/auth/$\{segment}
 
-        # Ruta protegida para Catálogo (Aplica JwtAuthenticationFilter)
+        # Catálogo: productos
         - id: ms-catalogo
           uri: http://localhost:8081
           predicates:
             - Path=/api/v1/productos/**
-  #        filters:
-   #         - JwtAuthenticationFilter
 
-        # ruta protegida para Pedidos (Aplica JwtAuthenticationFilter)
+        # Catálogo: ingredientes
+        - id: ms-catalogo-ingredientes
+          uri: http://localhost:8081
+          predicates:
+            - Path=/api/v1/ingredientes/**
+            - Method=GET
+
+        # Pedidos
         - id: ms-pedidos
           uri: http://localhost:8082
           predicates:
-            - Path=/api/v1/carrito/**, /api/v1/checkout/**
- #         filters:
-#- JwtAuthenticationFilter
+            - Path=/api/v1/carrito/**,/api/v1/checkout/**
+          filters:
+            - JwtAuthenticationFilter
 
-        # Ruta protegida para Recetas (Aplica JwtAuthenticationFilter)
+        # Recetas: ingredientes propios para recomendaciones
+        - id: ms-recetas-ingredientes
+          order: -1
+          uri: http://localhost:8084
+          predicates:
+            - Path=/api/v1/recetas/ingredientes
+            - Method=GET
+          filters:
+            - JwtAuthenticationFilter
+            - SetPath=/api/v1/ingredientes
+
+        # Recetas: categorías y descubrimiento
+        - id: ms-recetas-descubrimiento
+          uri: http://localhost:8084
+          predicates:
+            - Path=/api/v1/categorias-ingredientes/**,/api/v1/descubrimiento/**
+          filters:
+            - JwtAuthenticationFilter
+
+        # Recetas: listado y detalle
         - id: ms-recetas
           uri: http://localhost:8084
           predicates:

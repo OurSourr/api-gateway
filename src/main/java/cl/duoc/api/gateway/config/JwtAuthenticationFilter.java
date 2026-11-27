@@ -1,9 +1,11 @@
 package cl.duoc.api.gateway.config;
 
-
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
+
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilter;
 import org.springframework.cloud.gateway.filter.factory.AbstractGatewayFilterFactory;
 import org.springframework.http.HttpHeaders;
@@ -11,61 +13,104 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
 
+/**
+ * Valida los tokens JWT emitidos por ms-identidad
+ * antes de permitir el acceso a las rutas protegidas.
+ */
 @Component
-public class JwtAuthenticationFilter extends AbstractGatewayFilterFactory<JwtAuthenticationFilter.Config> {
-// Clave secreta (debe coincidir con la que use ms-autenticacion)
-    private final String SECRET_KEY = "tu_clave_secreta_super_segura_para_firmar_jwt_token";
+public class JwtAuthenticationFilter
+        extends AbstractGatewayFilterFactory<JwtAuthenticationFilter.Config> {
 
-    public JwtAuthenticationFilter() {
+    private final JwtParser jwtParser;
+
+    public JwtAuthenticationFilter(
+            @Value("${JWT_SECRET}") String secret) {
+
         super(Config.class);
+
+        byte[] keyBytes = Base64.getDecoder().decode(secret);
+
+        if (keyBytes.length < 32) {
+            throw new IllegalStateException(
+                    "La clave JWT debe tener al menos 256 bits"
+            );
+        }
+
+        SecretKeySpec secretKey =
+                new SecretKeySpec(keyBytes, "HmacSHA256");
+
+        this.jwtParser = Jwts.parserBuilder()
+                .setSigningKey(secretKey)
+                .requireIssuer("ms-identidad")
+                .build();
     }
 
-    public static class Config {}
+    public static class Config {
+    }
 
     @Override
     public GatewayFilter apply(Config config) {
+
         return (exchange, chain) -> {
+
             ServerHttpRequest request = exchange.getRequest();
 
-            // 1. Validar que venga el header Authorization
-            if (!request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
-                exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-                return exchange.getResponse().setComplete();
-            }
+            String authHeader = request.getHeaders()
+                    .getFirst(HttpHeaders.AUTHORIZATION);
 
-            String authHeader = request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
-            if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-                exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+            // Verifica que la solicitud contenga un token Bearer.
+            if (authHeader == null
+                    || !authHeader.startsWith("Bearer ")) {
+
+                exchange.getResponse()
+                        .setStatusCode(HttpStatus.UNAUTHORIZED);
+
                 return exchange.getResponse().setComplete();
             }
 
             String token = authHeader.substring(7);
 
             try {
-//Firmar y validar el JWT Token
-                Claims claims = Jwts.parserBuilder()
-                        .setSigningKey(Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8)))
-                        .build()
+
+                // Valida la firma, el emisor y la expiración del JWT.
+                Claims claims = jwtParser
                         .parseClaimsJws(token)
                         .getBody();
 
-                // 3. Extraer el userId del token (se asume que se guarda como "userId" o en el Subject)
-                String userId = claims.get("userId", String.class);
-                if (userId == null) {
-                    userId = claims.getSubject();
+                Integer idCuenta =
+                        claims.get("idCuenta", Integer.class);
+
+                if (idCuenta == null || idCuenta <= 0
+                        || claims.getExpiration() == null) {
+
+                    exchange.getResponse()
+                            .setStatusCode(HttpStatus.UNAUTHORIZED);
+
+                    return exchange.getResponse().setComplete();
                 }
 
-//Inyectar el header X-User-Id hacia los microservicios internos
+                // Propaga el identificador autenticado al microservicio.
                 ServerHttpRequest modifiedRequest = request.mutate()
-                        .header("X-User-Id", userId)
+                        .headers(headers -> headers.set(
+                                "X-User-Id",
+                                idCuenta.toString()
+                        ))
                         .build();
 
-                return chain.filter(exchange.mutate().request(modifiedRequest).build());
+                return chain.filter(
+                        exchange.mutate()
+                                .request(modifiedRequest)
+                                .build()
+                );
 
-            } catch (Exception e) {
-                exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+            } catch (JwtException | IllegalArgumentException e) {
+
+                exchange.getResponse()
+                        .setStatusCode(HttpStatus.UNAUTHORIZED);
+
                 return exchange.getResponse().setComplete();
             }
         };
